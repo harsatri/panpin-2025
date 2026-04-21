@@ -1,0 +1,17 @@
+includes:
+    - vendor/nunomaduro/larastan/extension.neon
+
+parameters:
+    level: 5
+
+    paths:
+        - app
+        - config
+        - routes
+        - tests
+
+    reportUnmatchedIgnoredErrors: false
+
+    ignoreErrors:
+        - '#Undefined variable: \$this#'
+        - '#missingType.return#'
