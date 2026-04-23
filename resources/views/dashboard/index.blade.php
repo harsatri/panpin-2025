@@ -635,9 +635,7 @@
             <div style="width: 100%;">
                 <div class="stat-title">Total Pengguna</div>
                 <div class="stat-value">{{ $additionalStats['total_users'] }}</div>
-                <div class="stat-detail">
-                    {{ $additionalStats['total_kasir'] }} Kasir • {{ $additionalStats['total_teknisi'] }} Teknisi
-                </div>
+                
             </div>
         </a>
     </div>

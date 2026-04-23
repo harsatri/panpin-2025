@@ -260,12 +260,16 @@
 </style>
 
 <div class="profile-container">
-    <h1 class="page-header">Edit Profil</h1>
-
     <div class="profile-main">
         <!-- Sidebar -->
         <div class="profile-sidebar">
-            <div class="profile-avatar">👤</div>
+            <div class="profile-avatar">
+                @if($user->avatar)
+                    <img src="{{ asset('storage/' . $user->avatar) }}" alt="Avatar" style="width:100%; height:100%; object-fit:cover; border-radius:50%;">
+                @else
+                    👤
+                @endif
+            </div>
             <h2 class="profile-name">{{ $user->name }}</h2>
             <span class="profile-role">{{ ucfirst($user->peran) }}</span>
 
@@ -292,6 +296,17 @@
                     </div>
                 </div>
             </div>
+            <form action="{{ route('profile.avatar.update') }}" method="POST" enctype="multipart/form-data" style="margin-top:1rem;">
+                @csrf
+                <div class="form-group">
+                    <label class="form-label">Upload Avatar</label>
+                    <input type="file" name="avatar" accept="image/*" class="form-input">
+                    @error('avatar') <span class="error-message">{{ $message }}</span> @enderror
+                </div>
+                <div class="btn-group" style="justify-content:center; margin-top:0.5rem;">
+                    <button type="submit" class="btn btn-primary">Unggah Avatar</button>
+                </div>
+            </form>
         </div>
 
         <!-- Form -->

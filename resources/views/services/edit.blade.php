@@ -175,43 +175,4 @@
         </div>
     </form>
 </div>
-
-<div class="card upload-box">
-    <h2 class="page-header" style="font-size: 1.25rem; margin-bottom: 1rem;">Upload Gambar Layanan</h2>
-
-    <form action="{{ route('services.images.store', $service->id) }}" method="POST" enctype="multipart/form-data">
-        @csrf
-
-        <div class="form-group">
-            <label class="form-label">Pilih Gambar (JPG/PNG/WebP, max 5MB)</label>
-            <input type="file" name="image" class="form-input" accept="image/jpeg,image/png,image/webp" required>
-            @error('image') <span style="color:#dc2626;font-size:.875rem;">{{ $message }}</span> @enderror
-        </div>
-
-        <button type="submit" class="btn btn-primary">Upload Gambar</button>
-    </form>
-
-    <div class="gallery-grid">
-        @forelse($service->images()->latest()->get() as $image)
-            <div class="gallery-item">
-                @if($image->thumbnail_url)
-                    <img src="{{ $image->thumbnail_url }}" alt="{{ $image->original_name }}">
-                @endif
-
-                <div style="font-size:.75rem; margin-bottom:.5rem; color:#555;">
-                    {{ $image->original_name }}<br>
-                    {{ $image->formatted_size }}
-                </div>
-
-                <form action="{{ route('services.images.destroy', [$service->id, $image->id]) }}" method="POST">
-                    @csrf
-                    @method('DELETE')
-                    <button type="submit" class="btn btn-secondary" style="width:100%;">Hapus</button>
-                </form>
-            </div>
-        @empty
-            <p style="color:#666;">Belum ada gambar untuk layanan ini.</p>
-        @endforelse
-    </div>
-</div>
 @endsection

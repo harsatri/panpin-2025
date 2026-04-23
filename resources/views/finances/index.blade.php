@@ -540,7 +540,15 @@
 
     <!-- Table -->
     <div class="card">
-        <h3>📋 Rincian Transaksi</h3>
+        <h3 style="display:flex;align-items:center;justify-content:space-between;">📋 Rincian Transaksi
+            <form action="{{ route('finances.export') }}" method="POST" style="display:flex;gap:0.5rem;align-items:center;">
+                @csrf
+                <input type="hidden" name="format" value="pdf">
+                <input type="date" name="tanggal_mulai" class="filter-input" style="padding:0.4rem;min-width:130px;" value="{{ $periode === 'custom' ? $tanggalMulai->format('Y-m-d') : '' }}">
+                <input type="date" name="tanggal_akhir" class="filter-input" style="padding:0.4rem;min-width:130px;" value="{{ $periode === 'custom' ? $tanggalAkhir->format('Y-m-d') : '' }}">
+                <button type="submit" class="btn-filter" style="padding:0.5rem 0.8rem;">📄 Export PDF</button>
+            </form>
+        </h3>
         <div class="table-container">
             <table>
                 <thead>

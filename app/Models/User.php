@@ -15,6 +15,7 @@ class User extends Authenticatable
         'name',
         'username',
         'email',
+        'avatar',
         'password',
         'peran',
         'status_akun',
@@ -90,6 +91,15 @@ class User extends Authenticatable
     public function canCreateTransactions()
     {
         return in_array($this->peran, ['pemilik', 'kasir']);
+    }
+
+    /**
+     * Route for Telegram notifications. Returns user's telegram_chat_id if set,
+     * otherwise falls back to configured TELEGRAM_CHAT_ID.
+     */
+    public function routeNotificationForTelegram($notification = null)
+    {
+        return $this->telegram_chat_id ?? config('services.telegram.chat_id');
     }
 
     public function canManageUsers()

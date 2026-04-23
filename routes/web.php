@@ -27,6 +27,7 @@ Route::middleware(['auth', 'check.user.status'])->group(function () {
     Route::get('/profile', [UserController::class, 'profile'])->name('profile');
     Route::get('/profile/edit', [UserController::class, 'edit'])->name('profile.edit');
     Route::put('/profile', [UserController::class, 'update'])->name('profile.update');
+    Route::post('/profile/avatar', [UserController::class, 'updateAvatar'])->name('profile.avatar.update');
 
     // Auth specific
     Route::get('/me', [AuthController::class, 'me'])->name('auth.me');
@@ -38,13 +39,12 @@ Route::middleware(['auth', 'check.user.status'])->group(function () {
         // User Management - exclude show(), only index/create/store/edit/update/destroy
         Route::resource('users', UserManagementController::class, ['except' => ['show']]);
 
-        // Finance - pemilik only
+        // Finance - pemilik only (index, summary, report)
         Route::prefix('finances')->name('finances.')->group(function () {
             Route::get('/', [FinanceController::class, 'index'])->name('index');
             Route::get('/summary', [FinanceController::class, 'summary'])->name('summary');
             Route::get('/report', [FinanceController::class, 'report'])->name('report');
-            Route::get('/export', [FinanceController::class, 'export'])->name('export');
-            Route::post('/export', [FinanceController::class, 'export'])->name('export.post');
+            // NOTE: export route moved to kasir+pemilik group so kasir can export as well
         });
 
         // Service gallery upload (Phase 3.2)
@@ -55,7 +55,7 @@ Route::middleware(['auth', 'check.user.status'])->group(function () {
     });
 
     // ===== KASIR + PEMILIK ROUTES =====
-    Route::middleware('role:kasir,pemilik')->group(function () {
+    Route::middleware('role:kasir,pemilik,teknisi')->group(function () {
         // Services - full resource
         Route::resource('services', ServiceController::class);
 
@@ -67,6 +67,10 @@ Route::middleware(['auth', 'check.user.status'])->group(function () {
         // Transaction photo upload (Phase 3.2)
         Route::post('/transactions/{transaction}/photos', [TransactionController::class, 'uploadPhoto'])->name('transactions.photos.store');
         Route::delete('/transactions/{transaction}/photos/{media}', [TransactionController::class, 'destroyPhoto'])->name('transactions.photos.destroy');
+
+        // Finance export accessible to kasir and pemilik
+        Route::post('/finances/export', [FinanceController::class, 'export'])->name('finances.export');
+        Route::get('/finances/export', [FinanceController::class, 'export'])->name('finances.export.get');
     });
 
     // ===== PROFILE LOGO UPLOAD (PEMILIK ONLY) =====

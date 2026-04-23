@@ -386,9 +386,13 @@
 <div class="transactions-container">
     <div class="page-header-section">
         <h1 class="page-title">Transaksi</h1>
-        <a href="{{ route('transactions.create') }}" class="btn-add">
-            <span>➕</span> Tambah Transaksi
-        </a>
+ 
+        {{-- Tombol Tambah Transaksi: hanya kasir & pemilik --}}
+        @if(Auth::user()->canCreateTransactions())
+            <a href="{{ route('transactions.create') }}" class="btn-add">
+                <span>➕</span> Tambah Transaksi
+            </a>
+        @endif
     </div>
 
     <!-- Stats Cards -->

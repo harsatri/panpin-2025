@@ -156,4 +156,29 @@ class UserController extends Controller
         return redirect()->route('profile')
             ->with('success', 'Logo profil berhasil dihapus.');
     }
+
+    /**
+     * Update user's avatar (profile picture)
+     */
+    public function updateAvatar(Request $request)
+    {
+        $validated = $request->validate([
+            'avatar' => 'required|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
+        ]);
+
+        $user = Auth::user();
+
+        // Delete old avatar if exists
+        if ($user->avatar && Storage::disk('public')->exists($user->avatar)) {
+            Storage::disk('public')->delete($user->avatar);
+        }
+
+        $path = $request->file('avatar')->store('avatars', 'public');
+
+        $user->avatar = $path;
+        $user->save();
+
+        return redirect()->route('profile')
+            ->with('success', 'Avatar berhasil diperbarui');
+    }
 }

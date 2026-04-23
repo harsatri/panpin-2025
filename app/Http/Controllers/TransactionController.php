@@ -12,7 +12,9 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class TransactionController extends Controller
@@ -153,7 +155,7 @@ class TransactionController extends Controller
                 'sisa_pembayaran' => $sisaPembayaran, // ✅ Auto-calculated
                 'status_pekerjaan' => 'proses',
                 'tanggal_estimasi_selesai' => now()->addDays($maxEstimasiHari),
-                'id_kasir_secondary' => Auth::id(),
+                'id_kasir' => Auth::id(),
                 'nama_kasir' => Auth::user()->name,
                 'catatan_khusus' => $validated['catatan_transaksi'] ?? null,
             ]);
@@ -180,6 +182,22 @@ class TransactionController extends Controller
             // Send notifications
             $this->sendTelegramNotificationMulti($transaction, $itemsData);
             $this->sendWhatsAppNotificationMulti($transaction, $itemsData);
+
+            // Also notify pemilik users directly. If the users table doesn't
+            // have `telegram_chat_id` (older schema), fall back to selecting by role.
+            $hasTelegramColumn = Schema::hasColumn('users', 'telegram_chat_id');
+
+            if ($hasTelegramColumn) {
+                $pemilik = \App\Models\User::where('peran', 'pemilik')
+                    ->whereNotNull('telegram_chat_id')
+                    ->get();
+            } else {
+                $pemilik = \App\Models\User::where('peran', 'pemilik')->get();
+            }
+
+            if ($pemilik->isNotEmpty()) {
+                \Illuminate\Support\Facades\Notification::send($pemilik, new \App\Notifications\TransactionCreated($transaction));
+            }
 
             return redirect()->route('transactions.index')
                 ->with('success', 'Transaksi berhasil dibuat dengan '.count($itemsData).' item');
@@ -222,7 +240,7 @@ class TransactionController extends Controller
         $tanggalTransaksi = $validated['tanggal_transaksi'].' '.$validated['waktu_transaksi'];
 
         // Create transaction data array
-$transactionData = [
+        $transactionData = [
             'tanggal_transaksi' => $tanggalTransaksi,
             'nama_pelanggan' => $validated['nama_pelanggan'],
             'nomor_whatsapp' => $validated['nomor_whatsapp'],
@@ -251,6 +269,22 @@ $transactionData = [
         // Send notifications (legacy)
         $this->sendTelegramNotificationMulti($transaction);
         $this->sendWhatsAppNotificationMulti($transaction);
+
+        // Also notify pemilik users directly. Avoid querying telegram_chat_id when
+        // the column doesn't exist on older schemas.
+        $hasTelegramColumn = Schema::hasColumn('users', 'telegram_chat_id');
+
+        if ($hasTelegramColumn) {
+            $pemilik = \App\Models\User::where('peran', 'pemilik')
+                ->whereNotNull('telegram_chat_id')
+                ->get();
+        } else {
+            $pemilik = \App\Models\User::where('peran', 'pemilik')->get();
+        }
+
+        if ($pemilik->isNotEmpty()) {
+            \Illuminate\Support\Facades\Notification::send($pemilik, new \App\Notifications\TransactionCreated($transaction));
+        }
 
         return redirect()->route('transactions.index')
             ->with('success', 'Transaksi berhasil dibuat');
@@ -472,6 +506,25 @@ $transactionData = [
 
             DB::commit();
 
+            // Send Telegram when status changed and notify pemilik users
+            if ($oldStatus !== $validated['status_pekerjaan']) {
+                $this->sendTelegramStatusUpdate($transaction, $validated['status_pekerjaan']);
+
+                $hasTelegramColumn = Schema::hasColumn('users', 'telegram_chat_id');
+
+                if ($hasTelegramColumn) {
+                    $pemilik = \App\Models\User::where('peran', 'pemilik')
+                        ->whereNotNull('telegram_chat_id')
+                        ->get();
+                } else {
+                    $pemilik = \App\Models\User::where('peran', 'pemilik')->get();
+                }
+
+                if ($pemilik->isNotEmpty()) {
+                    \Illuminate\Support\Facades\Notification::send($pemilik, new \App\Notifications\TransactionStatusUpdated($transaction, $validated['status_pekerjaan']));
+                }
+            }
+
             // Send WhatsApp notification when status changes to 'ready'
             if ($oldStatus !== 'ready' && $validated['status_pekerjaan'] === 'ready') {
                 $this->sendWhatsAppStatusUpdate($transaction, 'ready');
@@ -512,96 +565,23 @@ $transactionData = [
      */
     private function sendTelegramNotificationMulti($transaction, $itemsData = null)
     {
-        $profil = Profile::first();
+        // Use Notification system (queued) via route to send to configured chat id
+        $chatId = config('services.telegram.chat_id');
 
-        $token = $profil->telegram_bot_token ?? config('services.telegram.token');
-        $chatId = $profil->telegram_chat_id ?? config('services.telegram.chat_id');
-
-        if (! $token || ! $chatId) {
-            Log::info('Telegram notification skipped: token or chat_id not configured');
+        if (! $chatId) {
+            Log::info('Telegram notification skipped: chat_id not configured');
 
             return false;
         }
 
         try {
-            $message = "🎉 *TRANSAKSI BARU*\n\n";
-            $message .= "📋 *Detail Transaksi*\n";
-            $message .= "━━━━━━━━━━━━━━━━━━━━\n";
-            $message .= "🆔 ID: `{$transaction->id_transaksi}`\n";
-            $message .= '📅 Tanggal: '.$transaction->tanggal_transaksi->format('d/m/Y H:i')."\n\n";
+            \Illuminate\Support\Facades\Notification::route('telegram', $chatId)
+                ->notify(new \App\Notifications\TransactionCreated($transaction, $itemsData, 'telegram'));
 
-            $message .= "👤 *Pelanggan*\n";
-            $message .= "Nama: {$transaction->nama_pelanggan}\n";
-            $message .= "WA: {$transaction->nomor_whatsapp}\n\n";
-
-            // Tampilkan setiap item
-            if ($itemsData) {
-                $message .= '*Daftar Item* ('.count($itemsData)." item)\n";
-                $message .= "━━━━━━━━━━━━━━━━━━━━\n";
-
-                foreach ($itemsData as $index => $item) {
-                    $message .= "\n*Item #".($index + 1)."*\n";
-                    $message .= "• {$item['item_name']}\n";
-                    if ($item['warna']) {
-                        $message .= "• Warna: {$item['warna']}\n";
-                    }
-                    $message .= "• Layanan: {$item['service']->nama_layanan}\n";
-                    $message .= "• Qty: {$item['qty']} x Rp ".number_format($item['service']->harga, 0, ',', '.')."\n";
-                    $message .= '• Subtotal: Rp '.number_format($item['subtotal'], 0, ',', '.')."\n";
-                    if ($item['catatan']) {
-                        $message .= "• Catatan: {$item['catatan']}\n";
-                    }
-                }
-                $message .= "\n";
-            }
-
-            $message .= "💰 *Pembayaran*\n";
-            $message .= "━━━━━━━━━━━━━━━━━━━━\n";
-            if ($transaction->diskon > 0) {
-                $subtotalBeforeDiskon = $transaction->total_harga + $transaction->diskon;
-                $message .= 'Subtotal: Rp '.number_format($subtotalBeforeDiskon, 0, ',', '.')."\n";
-                $message .= 'Diskon: - Rp '.number_format($transaction->diskon, 0, ',', '.')."\n";
-            }
-            $message .= '*Total: Rp '.number_format($transaction->total_harga, 0, ',', '.')."*\n";
-            $message .= 'Dibayar: Rp '.number_format($transaction->jumlah_dibayar, 0, ',', '.')."\n";
-            $message .= 'Sisa: Rp '.number_format($transaction->sisa_pembayaran, 0, ',', '.')."\n";
-            $message .= 'Metode: '.ucfirst(str_replace('_', ' ', $transaction->metode_pembayaran))."\n";
-            $message .= 'Status: '.ucfirst(str_replace('_', ' ', $transaction->status_pembayaran))."\n\n";
-
-            $message .= "⏱️ *Estimasi*\n";
-            $message .= 'Selesai: '.$transaction->tanggal_estimasi_selesai->format('d/m/Y')."\n";
-            $message .= "({$transaction->estimasi_hari} hari kerja)\n\n";
-
-            $message .= "👔 *Kasir*\n";
-            $message .= "{$transaction->nama_kasir}\n";
-
-            if ($transaction->catatan_khusus) {
-                $message .= "\n📝 *Catatan*\n";
-                $message .= "{$transaction->catatan_khusus}";
-            }
-
-            $token = $profil->telegram_bot_token ?? config('services.telegram.token');
-            $chatId = $profil->telegram_chat_id ?? config('services.telegram.chat_id');
-
-            $response = Http::post("https://api.telegram.org/bot{$token}/sendMessage", [
-                'chat_id' => $chatId,
-                'text' => $message,
-                'parse_mode' => 'Markdown',
-            ]);
-
-            if ($response->successful()) {
-                Log::info('Telegram multi-item notification sent for: '.$transaction->id_transaksi);
-
-                return true;
-            } else {
-                Log::error('Failed to send Telegram: '.$response->body());
-
-                return false;
-            }
+            return true;
 
         } catch (\Exception $e) {
-            Log::error('Telegram error: '.$e->getMessage());
-
+            Log::error('Telegram notification error: '.$e->getMessage());
             return false;
         }
     }
@@ -612,101 +592,18 @@ $transactionData = [
     private function sendWhatsAppNotificationMulti($transaction, $itemsData = null)
     {
         $profil = Profile::first();
-        $whatsappToken = config('services.whatsapp.token');
 
         try {
-            $nomorWA = preg_replace('/[^0-9]/', '', $transaction->nomor_whatsapp);
-            if (substr($nomorWA, 0, 1) === '0') {
-                $nomorWA = '62'.substr($nomorWA, 1);
-            } elseif (substr($nomorWA, 0, 2) !== '62') {
-                $nomorWA = '62'.$nomorWA;
-            }
+            // Normalize number (keep as original; WhatsApp channel/service will normalize)
+            $nomorWA = $transaction->nomor_whatsapp;
 
-            $message = "🎉 *TERIMA KASIH ATAS PESANAN ANDA!*\n\n";
-            $message .= "📋 *NOTA TRANSAKSI*\n";
-            $message .= "*{$profil->nama_usaha}*\n";
-            $message .= "{$profil->alamat}\n";
-            $message .= "📞 {$profil->nomor_kontak}\n\n";
+            \Illuminate\Support\Facades\Notification::route('whatsapp', $nomorWA)
+                ->notify(new \App\Notifications\TransactionCreated($transaction, $itemsData, 'whatsapp'));
 
-            $message .= "🆔 *ID Transaksi:* {$transaction->id_transaksi}\n";
-            $message .= '📅 *Tanggal:* '.$transaction->tanggal_transaksi->format('d/m/Y H:i')."\n\n";
-
-            $message .= "👤 *Pelanggan*\n";
-            $message .= "Nama: {$transaction->nama_pelanggan}\n";
-            $message .= "No. WA: {$transaction->nomor_whatsapp}\n\n";
-
-            $message .= "👟 *DETAIL PESANAN*\n";
-            if ($itemsData) {
-                foreach ($itemsData as $index => $item) {
-                    $message .= '*Item #'.($index + 1)."*\n";
-                    $message .= "• {$item['item_name']}\n";
-                    if ($item['warna']) {
-                        $message .= "  Warna: {$item['warna']}\n";
-                    }
-                    $message .= "• Layanan: {$item['service']->nama_layanan}\n";
-                    $message .= "• {$item['qty']} x Rp ".number_format($item['service']->harga, 0, ',', '.').' = Rp '.number_format($item['subtotal'], 0, ',', '.')."\n";
-                    if ($item['catatan']) {
-                        $message .= "  📝 {$item['catatan']}\n";
-                    }
-                    $message .= "\n";
-                }
-            }
-
-            $message .= "💰 *PEMBAYARAN*\n";
-            if ($transaction->diskon > 0) {
-                $subtotalBeforeDiskon = $transaction->total_harga + $transaction->diskon;
-                $message .= 'Subtotal: Rp '.number_format($subtotalBeforeDiskon, 0, ',', '.')."\n";
-                $message .= 'Diskon: - Rp '.number_format($transaction->diskon, 0, ',', '.')."\n";
-            }
-
-            $message .= '*Total: Rp '.number_format($transaction->total_harga, 0, ',', '.')."*\n";
-            $message .= 'Dibayar: Rp '.number_format($transaction->jumlah_dibayar, 0, ',', '.')."\n";
-
-            if ($transaction->sisa_pembayaran > 0) {
-                $message .= '⚠️ *Sisa: Rp '.number_format($transaction->sisa_pembayaran, 0, ',', '.')."*\n";
-            } else {
-                $message .= "✅ *LUNAS*\n";
-            }
-
-            $message .= "\nMetode: ".ucfirst(str_replace('_', ' ', $transaction->metode_pembayaran))."\n";
-            $message .= 'Status: '.ucfirst(str_replace('_', ' ', $transaction->status_pembayaran))."\n\n";
-
-            $message .= "⏱️ *ESTIMASI PENGERJAAN*\n";
-            $message .= 'Estimasi Selesai: *'.$transaction->tanggal_estimasi_selesai->format('d/m/Y')."*\n";
-            $message .= "({$transaction->estimasi_hari} hari kerja)\n\n";
-
-            if ($transaction->catatan_khusus) {
-                $message .= "📝 *Catatan:*\n";
-                $message .= "{$transaction->catatan_khusus}\n\n";
-            }
-
-            $message .= "- - - - - - - - - - - - - - - - - - \n";
-            $message .= "Kasir: {$transaction->nama_kasir}\n\n";
-            $message .= "✨ Terima kasih telah mempercayai kami!\n";
-            $message .= "Kami akan menghubungi Anda saat pesanan sudah selesai.\n\n";
-            $message .= 'Simpan nota ini sebagai bukti transaksi Anda. 📱';
-
-            $response = Http::withHeaders([
-                'Authorization' => $whatsappToken,
-            ])->post('https://api.fonnte.com/send', [
-                'target' => $nomorWA,
-                'message' => $message,
-                'countryCode' => '62',
-            ]);
-
-            if ($response->successful()) {
-                Log::info('WhatsApp multi-item nota sent to: '.$nomorWA);
-
-                return true;
-            } else {
-                Log::error('Failed to send WhatsApp: '.$response->body());
-
-                return false;
-            }
+            return true;
 
         } catch (\Exception $e) {
-            Log::error('WhatsApp error: '.$e->getMessage());
-
+            Log::error('WhatsApp notification error: '.$e->getMessage());
             return false;
         }
     }
@@ -716,59 +613,41 @@ $transactionData = [
      */
     private function sendWhatsAppStatusUpdate($transaction, $status)
     {
-        $whatsappToken = config('services.whatsapp.token');
-
         try {
-            // Format nomor WhatsApp
-            $nomorWA = preg_replace('/[^0-9]/', '', $transaction->nomor_whatsapp);
-            if (substr($nomorWA, 0, 1) === '0') {
-                $nomorWA = '62'.substr($nomorWA, 1);
-            } elseif (substr($nomorWA, 0, 2) !== '62') {
-                $nomorWA = '62'.$nomorWA;
-            }
+            $nomorWA = $transaction->nomor_whatsapp;
 
-            $message = "🎉 *PESANAN ANDA SUDAH SIAP!*\n\n";
-            $message .= "Halo *{$transaction->nama_pelanggan}*,\n\n";
-            $message .= "Pesanan Anda sudah selesai dikerjakan dan siap diambil! 👟✨\n\n";
-            $message .= "📋 *Detail Pesanan*\n";
-            $message .= "🆔 ID: {$transaction->id_transaksi}\n";
-            $message .= "Item: {$transaction->item}\n\n";
+            \Illuminate\Support\Facades\Notification::route('whatsapp', $nomorWA)
+                ->notify(new \App\Notifications\TransactionStatusUpdated($transaction, $status));
 
-            if ($transaction->sisa_pembayaran > 0) {
-                $message .= "💰 *Sisa Pembayaran*\n";
-                $message .= 'Rp '.number_format($transaction->sisa_pembayaran, 0, ',', '.')."\n\n";
-                $message .= "⚠️ Mohon selesaikan pembayaran saat pengambilan.\n\n";
-            } else {
-                $message .= "✅ Pembayaran: *LUNAS*\n\n";
-            }
-
-            $message .= "- - - - - - - - - - - - - - - - - - \n";
-            $message .= "📍 *Alamat:*\nPanpin Shoe Treatment\nJl. Contoh No. 123, Cilacap\n\n";
-            $message .= "📞 *Kontak:* 08123456789\n\n";
-            $message .= "Silakan ambil pesanan Anda sesuai jam operasional.\n";
-            $message .= 'Terima kasih! 🙏';
-
-            $response = Http::withHeaders([
-                'Authorization' => $whatsappToken,
-            ])->post('https://api.fonnte.com/send', [
-                'target' => $nomorWA,
-                'message' => $message,
-                'countryCode' => '62',
-            ]);
-
-            if ($response->successful()) {
-                Log::info('WhatsApp status update sent to: '.$nomorWA);
-
-                return true;
-            } else {
-                Log::error('Failed to send WhatsApp status update: '.$response->body());
-
-                return false;
-            }
+            return true;
 
         } catch (\Exception $e) {
             Log::error('WhatsApp status update error: '.$e->getMessage());
 
+            return false;
+        }
+    }
+
+    /**
+     * Send status update to pemilik via Telegram for any status change
+     */
+    private function sendTelegramStatusUpdate($transaction, $status)
+    {
+        try {
+            $chatId = config('services.telegram.chat_id');
+
+            if (! $chatId) {
+                Log::info('Telegram status update skipped: chat_id not configured');
+                return false;
+            }
+
+            \Illuminate\Support\Facades\Notification::route('telegram', $chatId)
+                ->notify(new \App\Notifications\TransactionStatusUpdated($transaction, $status));
+
+            return true;
+
+        } catch (\Exception $e) {
+            Log::error('Telegram status update error: '.$e->getMessage());
             return false;
         }
     }

@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class Transaction extends Model
 {
-    use HasFactory;
+    // use HasFactory;
 
     protected $table = 'transaction';
 
@@ -23,7 +23,6 @@ class Transaction extends Model
         'sisa_pembayaran',
         'status_pekerjaan', // 'proses', 'sebagian_selesai', 'semua_selesai'
         'id_kasir',
-        'id_kasir_secondary',
         'nama_kasir',
         'catatan_khusus',
         'item',
@@ -69,7 +68,7 @@ class Transaction extends Model
 
     public function kasir()
     {
-        return $this->belongsTo(User::class, 'id_kasir_secondary');
+        return $this->belongsTo(User::class, 'id_kasir');
     }
 
     // Relationship ke Transaction Items (NEW)
@@ -122,6 +121,7 @@ class Transaction extends Model
             // Update sisa pembayaran
             $transaksi->sisa_pembayaran = $transaksi->total_harga - ($transaksi->jumlah_dibayar ?? 0);
         });
+
     }
 
     // ========== HELPER METHODS ==========

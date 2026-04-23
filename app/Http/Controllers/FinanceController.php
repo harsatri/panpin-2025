@@ -313,8 +313,8 @@ class FinanceController extends Controller
      */
     public function export(Request $request)
     {
-        if (! Auth::user() || ! Auth::user()->isPemilik()) {
-            abort(403, 'Hanya pemilik yang dapat mengeksport data keuangan.');
+        if (! Auth::user() || (! Auth::user()->isPemilik() && ! Auth::user()->isKasir())) {
+            abort(403, 'Hanya pemilik atau kasir yang dapat mengeksport data keuangan.');
         }
 
         $periode = $request->get('periode', 'bulanan');
@@ -326,15 +326,20 @@ class FinanceController extends Controller
         }
 
         try {
-            // Generate export based on format
+            // For PDF format, generate synchronously and return the file immediately
+            if ($format === 'pdf') {
+                $result = $this->generatePdfExport($request, $periode);
+                return $this->storeAndDownloadExport($result, 'pdf', $periode);
+            }
+
+            // Generate export based on format (sync for csv/xlsx)
             $result = match ($format) {
                 'csv' => $this->generateCsvExport($request, $periode),
-                'pdf' => $this->generatePdfExport($request, $periode),
                 'xlsx' => $this->generateXlsxExport($request, $periode),
                 default => $this->generateCsvExport($request, $periode),
             };
 
-            // Store in Media + return file
+            // Store in Media + return file (sync)
             return $this->storeAndDownloadExport($result, $format, $periode);
 
         } catch (\Exception $e) {
@@ -454,7 +459,83 @@ class FinanceController extends Controller
      */
     private function generatePdfExport(Request $request, string $periode): array
     {
-        throw new \Exception('PDF export akan diimplementasikan di fase berikutnya. Gunakan CSV terlebih dahulu.');
+        // Determine date range from request; if empty => export all
+        $tanggalMulaiRaw = $request->get('tanggal_mulai');
+        $tanggalAkhirRaw = $request->get('tanggal_akhir');
+
+        $tanggalMulai = $tanggalMulaiRaw ? Carbon::parse($tanggalMulaiRaw)->startOfDay() : null;
+        $tanggalAkhir = $tanggalAkhirRaw ? Carbon::parse($tanggalAkhirRaw)->endOfDay() : null;
+
+        $query = Transaction::query();
+
+        if ($tanggalMulai && $tanggalAkhir) {
+            $query->whereBetween('tanggal_transaksi', [$tanggalMulai, $tanggalAkhir]);
+        } elseif ($tanggalMulai) {
+            $query->where('tanggal_transaksi', '>=', $tanggalMulai);
+        } elseif ($tanggalAkhir) {
+            $query->where('tanggal_transaksi', '<=', $tanggalAkhir);
+        }
+
+        // Optional search filter
+        $search = $request->get('search');
+        if ($search) {
+            $query->where(function ($q) use ($search) {
+                $q->where('id_transaksi', 'like', "%{$search}%")
+                    ->orWhere('nama_pelanggan', 'like', "%{$search}%")
+                    ->orWhere('nama_layanan', 'like', "%{$search}%")
+                    ->orWhere('item', 'like', "%{$search}%");
+            });
+        }
+
+        $transactions = $query->with([
+            'kasir:id,name',
+            'items' => function ($q) {
+                $q->select('id', 'transaction_id', 'nama_barang', 'warna', 'jenis_layanan', 'qty', 'subtotal');
+            },
+        ])->orderBy('tanggal_transaksi', 'desc')->get();
+
+        $summary = [
+            'total_transaction' => $transactions->count(),
+            'total_pendapatan' => $transactions->sum('jumlah_dibayar'),
+            'total_piutang' => $transactions->sum('sisa_pembayaran'),
+            'total_keseluruhan' => $transactions->sum('total_harga'),
+        ];
+
+        // Render HTML from blade
+        $html = view('finances.pdf.transactions', compact('transactions', 'tanggalMulai', 'tanggalAkhir', 'summary'))->render();
+
+        $filename = 'laporan_rincian_transaksi_'.now()->format('Ymd_His').'.pdf';
+        $filepath = storage_path('app/private/finances/'.$filename);
+        if (! is_dir(dirname($filepath))) {
+            mkdir(dirname($filepath), 0755, true);
+        }
+
+        // Prefer barryvdh/laravel-dompdf facade if available
+        if (class_exists('Barryvdh\\DomPDF\\Facade\\Pdf')) {
+            $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML($html)->setPaper('A4', 'landscape');
+            $pdf->save($filepath);
+
+        } elseif (class_exists('Dompdf\\Dompdf')) {
+            $dompdf = new \Dompdf\Dompdf(['isRemoteEnabled' => true]);
+            $dompdf->loadHtml($html);
+            $dompdf->setPaper('A4', 'landscape');
+            $dompdf->render();
+            file_put_contents($filepath, $dompdf->output());
+
+        } else {
+            throw new \Exception('Library PDF belum terinstall. Jalankan: composer require barryvdh/laravel-dompdf');
+        }
+
+        $checksum = hash('sha256', file_get_contents($filepath));
+
+        return [
+            'type' => 'pdf',
+            'filename' => $filename,
+            'filepath' => $filepath,
+            'mime_type' => 'application/pdf',
+            'size' => filesize($filepath),
+            'checksum' => $checksum,
+        ];
     }
 
     /**
